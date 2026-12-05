@@ -19,14 +19,14 @@
     siteIntegration: true,
     // Per-preset overrides live in presetValues; these are the working values.
     values: {
-      pitch: 55,
-      formant: 47,
-      femininity: 75,
+      pitch: 58,
+      formant: 78,
+      femininity: 80,
       warmth: 60,
       breathiness: 30,
       smoothness: 55,
-      resonance: 50,
-      reverb: 12,
+      resonance: 55,
+      reverb: 10,
       intensity: 85,
       noiseReduction: 40
     }
@@ -57,15 +57,18 @@
       name: "Mommy",
       description: "Warm, mature, feminine, gentle, and naturally expressive.",
       accent: "#e879f9",
+      // Research targets male→female natural: pitch +4…+5 st (≈1.26–1.33),
+      // formants +25…+30 % (≈1.25–1.30). Slider: pitch = (ratio-0.70)/1.10*100,
+      // formant = (ratio-0.85)/0.55*100.
       values: {
-        pitch: 55,
-        formant: 47,
-        femininity: 75,
+        pitch: 58,       // ≈ 1.34 (+5.7 st)
+        formant: 78,     // ≈ 1.28 (+28 %)
+        femininity: 80,
         warmth: 60,
         breathiness: 30,
         smoothness: 55,
-        resonance: 50,
-        reverb: 12,
+        resonance: 55,
+        reverb: 10,
         intensity: 85,
         noiseReduction: 40
       }
@@ -76,14 +79,14 @@
       description: "Extra soft, soothing, airy, and calm.",
       accent: "#f9a8d4",
       values: {
-        pitch: 52,
-        formant: 44,
-        femininity: 80,
+        pitch: 55,       // ≈ 1.305
+        formant: 75,     // ≈ 1.26
+        femininity: 85,
         warmth: 70,
         breathiness: 55,
         smoothness: 72,
-        resonance: 35,
-        reverb: 18,
+        resonance: 40,
+        reverb: 16,
         intensity: 70,
         noiseReduction: 50
       }
@@ -94,13 +97,13 @@
       description: "Deeper, smoother, confident, and slightly husky.",
       accent: "#c084fc",
       values: {
-        pitch: 38,
-        formant: 32,
-        femininity: 60,
+        pitch: 48,       // ≈ 1.23 (+3.7 st) — deeper but still feminine
+        formant: 65,     // ≈ 1.21
+        femininity: 65,
         warmth: 55,
         breathiness: 15,
         smoothness: 45,
-        resonance: 70,
+        resonance: 72,
         reverb: 8,
         intensity: 95,
         noiseReduction: 35
@@ -112,13 +115,13 @@
       description: "Gentle, bright, feminine, and friendly.",
       accent: "#f472b6",
       values: {
-        pitch: 70,
-        formant: 62,
-        femininity: 90,
+        pitch: 72,       // ≈ 1.49 (+7 st) — brighter character
+        formant: 90,     // ≈ 1.345
+        femininity: 92,
         warmth: 50,
         breathiness: 35,
         smoothness: 50,
-        resonance: 55,
+        resonance: 58,
         reverb: 10,
         intensity: 80,
         noiseReduction: 40
@@ -130,13 +133,13 @@
       description: "A subtle, realistic feminine transformation.",
       accent: "#a78bfa",
       values: {
-        pitch: 45,
-        formant: 38,
-        femininity: 65,
+        pitch: 50,       // ≈ 1.25 (+4 st)
+        formant: 68,     // ≈ 1.224
+        femininity: 70,
         warmth: 55,
         breathiness: 20,
         smoothness: 50,
-        resonance: 45,
+        resonance: 48,
         reverb: 5,
         intensity: 80,
         noiseReduction: 30

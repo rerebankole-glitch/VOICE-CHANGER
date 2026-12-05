@@ -180,55 +180,226 @@ class DelayPitchShifter {
 }
 
 // ---------------------------------------------------------------------------
-// Formant shifter — cascade of peaking formant filters (unconditionally stable).
-// Four formant peaks (F1–F4) whose center frequencies scale with `ratio`,
-// plus a gentle low-shelf tilt when formants move up. Series peaking EQs
-// reshape the spectral envelope (vocal tract) without destroying harmonics.
+// Formant shifter — STFT spectral-envelope warp (cepstral-smoothed log-mag).
+//
+// This is the research-standard way to move vocal-tract resonances WITHOUT
+// moving pitch: estimate the smooth spectral envelope, warp its frequency
+// axis by `ratio`, and apply gain = warped/original back onto the complex
+// spectrum (phase preserved). Peaks at F1–F4 slide up/down; harmonics stay.
+//
+// The delay-line pitch shifter above is resample-like (formants ride with
+// pitch). The processor therefore calls this stage with
+//   ratio = formantTarget / pitchRatio
+// so the NET formant position equals the user's absolute formant target.
 // ---------------------------------------------------------------------------
 
 class FormantStage {
   constructor(sampleRate) {
     const sr = sampleRate;
     this.fs = sr;
-    // Male-ish base formant centers (Hz)
-    this.base = [540, 1150, 2450, 3400];
-    this.q = [7, 9, 11, 10];
-    this.gainDb = [5.5, 6.5, 6.0, 4.5];
-    this.peaks = this.base.map(() => new Biquad());
-    this.tilt = new Biquad(); // low shelf when formants rise
-    this.air = new Biquad();  // high shelf companion
-    this.lastRatio = -1;
-    this._dirty = true;
-    this.latency = 0;
-    this._makeup = 1;
-    this._update(1);
-  }
+    // 1024 @ 48k ≈ 21 ms frame, hop 256 ≈ 5.3 ms — low latency for chat.
+    this.N = sr >= 44100 ? 1024 : 512;
+    this.H = this.N >> 2;
+    this.half = this.N >> 1;
 
-  _update(ratio) {
-    if (Math.abs(ratio - this.lastRatio) < 0.004) return;
-    this.lastRatio = ratio;
-    const r = clamp(ratio, 0.6, 1.8);
-    let sumDb = 0;
-    for (let i = 0; i < 4; i++) {
-      const f = clamp(this.base[i] * r, 80, this.fs * 0.45);
-      this.peaks[i].setPeaking(this.fs, f, this.q[i], this.gainDb[i]);
-      sumDb += this.gainDb[i];
+    // Hann analysis window (also used for synthesis — COLA at 75 % overlap)
+    this.win = new Float32Array(this.N);
+    for (let i = 0; i < this.N; i++) {
+      this.win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / this.N);
     }
-    // Compensate cascade gain so stage is roughly unity for speech energy
-    this._makeup = dbToGain(-sumDb * 0.85);
-    // When formants rise (feminine), cut mud below and add a touch of air
-    const up = clamp((r - 1) / 0.4, -1, 1);
-    this.tilt.setLowShelf(this.fs, 300, -up * 5, 0.8);
-    this.air.setHighShelf(this.fs, 6500, up * 3, 0.8);
+
+    this.inRing = new Float32Array(this.N * 4);
+    this.iw = 0;
+    this.count = 0;
+    this.ola = new Float32Array(this.N);
+    this.outFifo = [];
+    this.started = false;
+    this.latency = this.N;
+
+    // FFT scratch (radix-2, real input via complex buffer)
+    this.re = new Float64Array(this.N);
+    this.im = new Float64Array(this.N);
+    this.mag = new Float64Array(this.half + 1);
+    this.logEnv = new Float64Array(this.half + 1);   // smoothed log-mag (envelope)
+    this.warpBuf = new Float64Array(this.half + 1);
+    this.phaseRe = new Float64Array(this.half + 1);
+    this.phaseIm = new Float64Array(this.half + 1);
+
+    // Smoothing width for envelope: ~350 Hz at 48 kHz / 1024-pt
+    // binHz = fs/N ≈ 46.9 → width 8 bins ≈ 375 Hz (covers formant bandwidth)
+    this.smoothW = Math.max(5, Math.round((350 * this.N) / sr));
+    this.lastRatio = -1;
+    this.gainCache = new Float64Array(this.half + 1);
+    this.gainCacheValid = false;
   }
 
+  /** In-place iterative radix-2 FFT. */
+  _fft(re, im, inverse) {
+    const n = re.length;
+    // bit reversal
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
+      }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = ((inverse ? 2 : -2) * Math.PI) / len;
+      const wr = Math.cos(ang);
+      const wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1;
+        let ci = 0;
+        for (let j = 0; j < len >> 1; j++) {
+          const ur = re[i + j];
+          const ui = im[i + j];
+          const vr = re[i + j + (len >> 1)] * cr - im[i + j + (len >> 1)] * ci;
+          const vi = re[i + j + (len >> 1)] * ci + im[i + j + (len >> 1)] * cr;
+          re[i + j] = ur + vr;
+          im[i + j] = ui + vi;
+          re[i + j + (len >> 1)] = ur - vr;
+          im[i + j + (len >> 1)] = ui - vi;
+          const ncr = cr * wr - ci * wi;
+          ci = cr * wi + ci * wr;
+          cr = ncr;
+        }
+      }
+    }
+    if (inverse) {
+      const s = 1 / n;
+      for (let i = 0; i < n; i++) {
+        re[i] *= s;
+        im[i] *= s;
+      }
+    }
+  }
+
+  /** Rebuild gain curve for a formant-warp ratio (cached until ratio changes). */
+  _updateGain(ratio) {
+    if (this.gainCacheValid && Math.abs(ratio - this.lastRatio) < 0.003) return;
+    this.lastRatio = ratio;
+    const r = clamp(ratio, 0.55, 1.9);
+    const g = this.gainCache;
+    const env = this.logEnv;
+    const half = this.half;
+
+    // Warp: new_env(f) = old_env(f / r)  → peaks move to f*r
+    // gain = exp(new_log - old_log)
+    for (let k = 0; k <= half; k++) {
+      const src = k / r;
+      let eNew;
+      if (src <= 0) {
+        eNew = env[0];
+      } else if (src >= half) {
+        eNew = env[half];
+      } else {
+        const i0 = src | 0;
+        const fr = src - i0;
+        eNew = env[i0] * (1 - fr) + env[i0 + 1] * fr;
+      }
+      // Soften extreme gains (±12 dB) to avoid artifacts
+      let lg = eNew - env[k];
+      lg = clamp(lg, -2.7, 2.7);
+      g[k] = Math.exp(lg);
+    }
+    this.gainCacheValid = true;
+  }
+
+  _processFrame() {
+    const N = this.N;
+    const half = this.half;
+    const re = this.re;
+    const im = this.im;
+
+    // Load newest N samples from ring (oldest at iw-N)
+    const len = this.inRing.length;
+    const start = ((this.iw - N) % len + len) % len;
+    for (let i = 0; i < N; i++) {
+      re[i] = this.inRing[(start + i) % len] * this.win[i];
+      im[i] = 0;
+    }
+
+    this._fft(re, im, false);
+
+    // Magnitude + log
+    const mag = this.mag;
+    for (let k = 0; k <= half; k++) {
+      mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]) + 1e-10;
+    }
+
+    // Smooth log-magnitude → spectral envelope (vocal-tract shape)
+    const logEnv = this.logEnv;
+    const w = this.smoothW;
+    // Running sum for O(1) boxcar, then optional light second pass
+    let run = 0;
+    const logs = this.warpBuf; // reuse as scratch for raw log-mag
+    for (let k = 0; k <= half; k++) logs[k] = Math.log(mag[k]);
+    for (let k = 0; k <= half; k++) {
+      const a = Math.max(0, k - w);
+      const b = Math.min(half, k + w);
+      // Direct average (window small enough: ~17 bins)
+      let s = 0;
+      for (let i = a; i <= b; i++) s += logs[i];
+      logEnv[k] = s / (b - a + 1);
+    }
+
+    // Ensure gain curve matches current ratio
+    this._updateGain(this.lastRatio > 0 ? this.lastRatio : 1);
+
+    const g = this.gainCache;
+    for (let k = 0; k <= half; k++) {
+      re[k] *= g[k];
+      im[k] *= g[k];
+      // conjugate symmetry for k > half
+      if (k > 0 && k < half) {
+        re[N - k] = re[k];
+        im[N - k] = -im[k];
+      }
+    }
+    re[0] *= 1; // DC already scaled by g[0]
+    // Nyquist
+    re[half] *= 1;
+
+    this._fft(re, im, true);
+
+    // OLA
+    for (let i = 0; i < N; i++) this.ola[i] += re[i] * this.win[i];
+    for (let i = 0; i < this.H; i++) this.outFifo.push(this.ola[i]);
+    this.ola.copyWithin(0, this.H, N);
+    for (let i = N - this.H; i < N; i++) this.ola[i] = 0;
+  }
+
+  /**
+   * @param x input sample
+   * @param ratio formant warp ratio relative to the signal entering this stage
+   *              (>1 = formants up / more feminine, <1 = formants down)
+   */
   process(x, ratio) {
-    this._update(ratio);
-    let y = x;
-    for (let i = 0; i < 4; i++) y = this.peaks[i].tick(y);
-    y = this.tilt.tick(y);
-    y = this.air.tick(y);
-    return y * this._makeup;
+    this.inRing[this.iw] = x;
+    this.iw = (this.iw + 1) % this.inRing.length;
+    this.count++;
+
+    // Store desired ratio; gain curve rebuilt when it changes (on hop)
+    this._pendingRatio = ratio;
+
+    if (!this.started && this.count >= this.N) {
+      this.started = true;
+      this.lastRatio = this._pendingRatio;
+      this.gainCacheValid = false;
+      this._processFrame();
+    } else if (this.started && this.count % this.H === 0) {
+      if (Math.abs((this._pendingRatio || 1) - this.lastRatio) >= 0.003) {
+        this.lastRatio = this._pendingRatio;
+        this.gainCacheValid = false;
+      }
+      this._processFrame();
+    }
+
+    if (this.outFifo.length > 0) return this.outFifo.shift();
+    return 0;
   }
 }
 
@@ -488,7 +659,11 @@ class MommyVoiceProcessor extends AudioWorkletProcessor {
     this.warmthLo = new Biquad();
     this.toneHi = new Biquad();
     this.mudCut = new Biquad();
-    this._lastW = -1; this._lastR = -1; this._lastS = -1;
+    this.chestCut = new Biquad(); // 250 Hz — removes masculine chest weight
+    this.chestCut.setPeaking(sr, 250, 1.0, -2);
+    this.airShelf = new Biquad();
+    this.airShelf.setHighShelf(sr, 5500, 0, 0.7);
+    this._lastW = -1; this._lastR = -1; this._lastS = -1; this._lastFem = -1;
 
     this.pitch = new DelayPitchShifter(sr);
     this.formant = new FormantStage(sr);
@@ -527,18 +702,26 @@ class MommyVoiceProcessor extends AudioWorkletProcessor {
     const w = this.smooth.warmth.y;
     const r = this.smooth.resonance.y;
     const s = this.smooth.smoothness.y;
+    const fem = this.smooth.femininity.y;
     if (Math.abs(w - this._lastW) > 0.015) {
       this.warmthLo.setLowShelf(this.fs, 220, w * 6, 0.7);
       this._lastW = w;
     }
     if (Math.abs(r - this._lastR) > 0.015) {
-      this.presence.setPeaking(this.fs, 2800, 0.9, r * 5 - 1);
+      // Presence peak at 3 kHz — female voices carry energy here
+      this.presence.setPeaking(this.fs, 3000, 0.9, r * 5);
       this._lastR = r;
     }
     if (Math.abs(s - this._lastS) > 0.015) {
-      this.toneHi.setHighShelf(this.fs, 7000, -s * 5, 0.7);
+      this.toneHi.setHighShelf(this.fs, 7500, -s * 4 + 1.5, 0.7);
       this.mudCut.setPeaking(this.fs, 420, 1.1, -1 - s * 4);
       this._lastS = s;
+    }
+    if (Math.abs(fem - this._lastFem) > 0.015) {
+      // Feminine tilt: cut chesty 250 Hz, lift air above 5 kHz
+      this.chestCut.setPeaking(this.fs, 250, 1.0, -2 - fem * 4);
+      this.airShelf.setHighShelf(this.fs, 5500, fem * 3.5, 0.7);
+      this._lastFem = fem;
     }
   }
 
@@ -594,11 +777,16 @@ class MommyVoiceProcessor extends AudioWorkletProcessor {
         y = this.gate.process(y, noiseAmt);
         y = this.deEss.process(y, deEssAmt);
         y = this.pitch.process(y, pitchRatio);
-        y = this.formant.process(y, formantRatio);
+        // Pitch stage is resample-like: formants already moved by pitchRatio.
+        // Warp by (target/pitch) so NET formant ratio equals the user's target.
+        const formantNet = formantRatio / Math.max(0.25, pitchRatio);
+        y = this.formant.process(y, formantNet);
         y = this.warmthLo.tick(y);
         y = this.mudCut.tick(y);
+        y = this.chestCut.tick(y);
         y = this.presence.tick(y);
         y = this.toneHi.tick(y);
+        if (this.airShelf) y = this.airShelf.tick(y);
         y = y + this.breath.process(y, breathAmt);
         y = this.comp.process(y, intensity);
         y = this.rev.process(y, reverbAmt);

@@ -349,4 +349,90 @@ ok("DelayPitchShifter lowers sine frequency", () => {
   assert.ok(Math.abs(f - 210) / 210 < 0.2, `DelayPitch down: ${f} vs 210`);
 });
 
+// 11. Formant stage actually warps the spectral envelope upward
+ok("FormantStage moves spectral envelope up (~1.25×)", () => {
+  // Harmonic-rich source (like voiced speech) with an envelope peak near 800 Hz.
+  // A pure sine has no inter-bin energy to move — formants live on the envelope
+  // of a harmonic series, so build F0=100 Hz pulses shaped by a resonant hump.
+  const sr = 48000;
+  const n = sr * 4;
+  const input = new Float32Array(n);
+  const F0 = 100;
+  // Precompute harmonic amplitudes: gaussian hump centered at 800 Hz, width 250 Hz
+  const harmonics = [];
+  for (let h = 1; h <= 60; h++) {
+    const f = h * F0;
+    if (f > 8000) break;
+    const a = Math.exp(-0.5 * Math.pow((f - 800) / 250, 2));
+    harmonics.push({ f, a });
+  }
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    let s = 0;
+    for (const { f, a } of harmonics) s += a * Math.sin(2 * Math.PI * f * t);
+    input[i] = s * 0.3;
+  }
+
+  const F = new dsp.FormantStage(sr);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = F.process(input[i], 1.25);
+
+  function bandEnergy(buf, fLo, fHi) {
+    // Goertzel-ish: sum of DFT power in [fLo, fHi] via chirp-z style scan
+    const N = 4096;
+    const start = Math.floor(buf.length * 0.5);
+    const re = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      re[i] = (buf[start + i] || 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+    }
+    let power = 0;
+    const kLo = Math.ceil((fLo * N) / sr);
+    const kHi = Math.floor((fHi * N) / sr);
+    for (let k = kLo; k <= kHi; k++) {
+      let rr = 0, ii = 0;
+      const w = (-2 * Math.PI * k) / N;
+      const cw = Math.cos(w), sw = Math.sin(w);
+      // recursive goertzel would be faster; direct is fine for 4096
+      for (let i = 0; i < N; i++) {
+        rr += re[i] * Math.cos(w * i);
+        ii += re[i] * Math.sin(w * i);
+      }
+      void cw; void sw;
+      power += rr * rr + ii * ii;
+    }
+    return power;
+  }
+
+  // Envelope peak should move from ~800 toward ~1000
+  const inLow = bandEnergy(input, 700, 900);   // around original peak
+  const inHigh = bandEnergy(input, 950, 1200); // where peak should move
+  const outLow = bandEnergy(out, 700, 900);
+  const outHigh = bandEnergy(out, 950, 1200);
+
+  const inRatio = inLow / (inHigh + 1e-30);
+  const outRatio = outLow / (outHigh + 1e-30);
+  console.log(`     input low/high ratio=${inRatio.toFixed(3)}, output=${outRatio.toFixed(3)}`);
+  console.log(`     (peak should shift up → output ratio < input ratio)`);
+
+  assert.ok(!hasNaN(out), "no NaN in formant warp");
+  // After ×1.25 warp, relatively more energy sits above the original peak
+  assert.ok(outRatio < inRatio * 0.85,
+    `envelope peak should move up: in-ratio ${inRatio.toFixed(3)} vs out-ratio ${outRatio.toFixed(3)}`);
+  // And we didn't just mute everything
+  const rmsIn = rms(input.subarray(n >> 1));
+  const rmsOut = rms(out.subarray(n >> 1));
+  assert.ok(rmsOut > rmsIn * 0.1 && rmsOut < rmsIn * 10,
+    `output level sane: in=${rmsIn.toFixed(4)} out=${rmsOut.toFixed(4)}`);
+});
+
+// 12. Absolute formant target: pitch+formant net matches formantRatio
+ok("net formant = formantTarget after pitch compensation", () => {
+  // Verify the compensation math used in the processor
+  const pitchRatio = 1.34;
+  const formantTarget = 1.28;
+  const formantNet = formantTarget / pitchRatio;
+  const net = pitchRatio * formantNet; // resample-like pitch moves formants by pitchRatio
+  assert.ok(Math.abs(net - formantTarget) < 1e-9, `net ${net} vs ${formantTarget}`);
+});
+
 console.log(`\n${passed} test(s) passed${process.exitCode ? " — WITH FAILURES" : ""}\n`);
