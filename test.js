@@ -23,6 +23,8 @@
     renderSliders();
     applyState();
     bind();
+    const help = document.getElementById("micHelp");
+    if (help) help.style.display = "block";
     await refreshMics();
 
     MommySettings.onChanged((s) => {
@@ -146,9 +148,16 @@
       updateABLabel();
       drawLoop();
     } catch (e) {
-      showError(e.message || String(e));
+      const msg = (e && e.message) || String(e);
+      showError(
+        /permission|denied|NotAllowed/i.test(msg)
+          ? "Microphone permission denied. Click the 🎙️ icon in the address bar → Allow, then press Start Test again."
+          : msg
+      );
       running = false;
       setStatus(false);
+      const help = document.getElementById("micHelp");
+      if (help) help.style.display = "block";
     }
   }
 

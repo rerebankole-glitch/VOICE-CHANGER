@@ -29,8 +29,8 @@
       syncEngine();
     });
 
-    // Start a silent preview session for live meters when ON.
-    await maybeStartPreview();
+    // Do NOT auto-request the mic here — Chrome often silently denies
+    // getUserMedia inside extension popups. Wait for an explicit click.
   }
 
   function applyStateToUI() {
@@ -177,12 +177,38 @@
       startMeterLoop();
     } catch (e) {
       previewRunning = false;
-      // Non-fatal: site integration still works without popup preview
-      if (e && e.message && /permission|microphone|No microphone/i.test(e.message)) {
-        // Show soft hint once
-        showError(e.message + " (Site integration still works when you speak in a call.)");
+      const msg = (e && e.message) || String(e);
+      if (/permission|denied|NotAllowed/i.test(msg)) {
+        showError(
+          "Microphone blocked for this popup. Click “Allow mic in Test Lab” below — " +
+          "Chrome only shows the mic prompt reliably in a full tab. " +
+          "For calls, also click Allow when the website (Discord/Meet) asks."
+        );
+        showMicHelpButton(true);
+      } else if (/microphone|No microphone|device/i.test(msg)) {
+        showError(msg);
+      } else {
+        showError(msg);
       }
     }
+  }
+
+  function showMicHelpButton(show) {
+    let btn = document.getElementById("btnAllowMic");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.id = "btnAllowMic";
+      btn.className = "btn primary";
+      btn.style.marginTop = "8px";
+      btn.style.width = "100%";
+      btn.textContent = "Allow mic in Test Lab →";
+      btn.addEventListener("click", () => {
+        chrome.tabs.create({ url: chrome.runtime.getURL("test.html") });
+      });
+      const banner = document.getElementById("errorBanner");
+      if (banner && banner.parentElement) banner.parentElement.appendChild(btn);
+    }
+    btn.hidden = !show;
   }
 
   async function stopPreview() {
@@ -199,11 +225,9 @@
       engine.setParams(state.values, { bypass: state.enabled === false ? 1 : 0 });
       engine.setBypass(state.enabled === false);
     }
-    // Toggle preview based on enabled
-    if (state.enabled === false) {
+    // Only stop when disabled — never auto-start (avoids surprise mic prompts).
+    if (state.enabled === false && previewRunning) {
       stopPreview();
-    } else if (!previewRunning) {
-      startPreview();
     }
   }
 
@@ -322,6 +346,17 @@
     });
 
     $("btnSettings").addEventListener("click", () => { $("settingsSheet").hidden = false; });
+    $("btnEnableMic").addEventListener("click", async () => {
+      // Explicit user gesture — Chrome shows the mic prompt on click.
+      $("btnEnableMic").textContent = "Requesting…";
+      await startPreview();
+      if (previewRunning) {
+        $("btnEnableMic").textContent = "Microphone On ✓";
+        $("btnEnableMic").style.opacity = "0.7";
+      } else {
+        $("btnEnableMic").textContent = "Enable Microphone";
+      }
+    });
     $("btnCloseSettings").addEventListener("click", () => { $("settingsSheet").hidden = true; });
     $("settingsSheet").addEventListener("click", (e) => {
       if (e.target === $("settingsSheet")) $("settingsSheet").hidden = true;
@@ -346,6 +381,7 @@
   }
   function hideError() {
     $("errorBanner").hidden = true;
+    showMicHelpButton(false);
   }
 
   function truncate(s, n) {
