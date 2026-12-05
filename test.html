@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mommy Voice — Test Lab</title>
+  <link rel="stylesheet" href="popup.css" />
+  <style>
+    html, body {
+      width: 100%;
+      min-height: 100%;
+      max-height: none;
+      height: 100%;
+    }
+    body {
+      overflow-y: auto;
+      background:
+        radial-gradient(1000px 500px at 15% -10%, rgba(232, 121, 249, 0.16), transparent 50%),
+        radial-gradient(800px 420px at 95% 5%, rgba(167, 139, 250, 0.12), transparent 45%),
+        #0a0a0c;
+    }
+    .lab {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px 20px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .lab-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .lab-header h1 {
+      font-size: 22px;
+      font-weight: 800;
+      background: var(--accent-grad);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .lab-header .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .lab-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 720px) {
+      .lab-grid { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: rgba(18, 18, 24, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .panel h2 {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    canvas.viz {
+      width: 100%;
+      height: 140px;
+      display: block;
+      background: #0c0c10;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.05);
+    }
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .big-btn {
+      padding: 12px 22px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      border: none;
+      transition: all 0.15s ease;
+    }
+    .big-btn.start {
+      background: var(--accent-grad);
+      color: #1a0a22;
+      box-shadow: 0 6px 20px rgba(232, 121, 249, 0.35);
+    }
+    .big-btn.start:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .big-btn.stop {
+      background: #2a1520;
+      color: #fda4af;
+      border: 1px solid rgba(251, 113, 133, 0.4);
+    }
+    .big-btn.ab {
+      background: rgba(167, 139, 250, 0.15);
+      color: #c4b5fd;
+      border: 1px solid rgba(167, 139, 250, 0.4);
+    }
+    .big-btn.ab.active {
+      background: rgba(52, 211, 153, 0.18);
+      color: #6ee7b7;
+      border-color: rgba(52, 211, 153, 0.5);
+    }
+    .big-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none !important; }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+      margin-top: 10px;
+    }
+    .hint strong { color: #fbbf24; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 99px;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .status-pill.live {
+      color: #6ee7b7;
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.1);
+    }
+    .slim-sliders {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 12px;
+    }
+    .ab-label {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      margin-bottom: 6px;
+    }
+    .ab-label.original { color: #93c5fd; }
+    .ab-label.processed { color: #f0abfc; }
+    .meter-inline {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .meter-inline .m {
+      flex: 1;
+      min-width: 140px;
+    }
+    .err {
+      background: rgba(251, 113, 133, 0.12);
+      border: 1px solid rgba(251, 113, 133, 0.4);
+      color: #fda4af;
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+    .back-link {
+      color: var(--purple);
+      font-size: 13px;
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .back-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="lab">
+    <div class="lab-header">
+      <div>
+        <h1>Mommy Voice — Test Lab</h1>
+        <div class="sub">Speak into your mic, hear the transformed voice, tune in real time.</div>
+      </div>
+      <div style="display:flex; gap:12px; align-items:center;">
+        <span class="status-pill" id="labStatus">Idle</span>
+        <a class="back-link" href="popup.html" id="backPopup">← Back to popup</a>
+      </div>
+    </div>
+
+    <div class="err" id="labError" hidden></div>
+
+    <div class="controls-row">
+      <select id="micSelect" style="background:#121216;color:#f4f2f7;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:10px 12px;font-size:13px;max-width:280px;">
+        <option value="">Default microphone</option>
+      </select>
+      <button class="big-btn start" id="btnStart">▶ Start Test</button>
+      <button class="big-btn stop" id="btnStop" disabled>■ Stop</button>
+      <button class="big-btn ab" id="btnAB" disabled title="Toggle original vs processed">A/B: Hearing…</button>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:#9b96a8;cursor:pointer;">
+        <input type="checkbox" id="chkEcho" />
+        Monitor (use headphones!)
+      </label>
+    </div>
+
+    <div class="lab-grid">
+      <div class="panel">
+        <div class="ab-label original" id="labelWave">INPUT — Original microphone</div>
+        <canvas class="viz" id="waveCanvas" width="880" height="140"></canvas>
+        <div class="ab-label processed" style="margin-top:12px;" id="labelSpec">OUTPUT — Mommy Voice</div>
+        <canvas class="viz" id="specCanvas" width="880" height="140"></canvas>
+        <div class="meter-inline">
+          <div class="m">
+            <div class="meter-head"><span>Input level</span><span id="inVal">0%</span></div>
+            <div class="meter-track"><div class="meter-fill in" id="inFill"></div></div>
+          </div>
+          <div class="m">
+            <div class="meter-head"><span>Output level</span><span id="outVal">0%</span></div>
+            <div class="meter-track"><div class="meter-fill out" id="outFill"></div></div>
+          </div>
+        </div>
+        <p class="hint">Visualizations show the live input waveform and the processed output spectrum. Adjust sliders while speaking to hear changes instantly.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Preset</h2>
+        <div class="preset-grid" id="presetGrid" style="margin-bottom:16px;"></div>
+        <h2>Voice Tuning</h2>
+        <div class="slim-sliders" id="sliders"></div>
+        <div class="controls-row" style="margin-top:16px;">
+          <button class="btn ghost" id="btnReset" style="flex:0 0 auto;padding:10px 16px;">Reset to Preset</button>
+        </div>
+        <p class="hint">
+          <strong>Feedback:</strong> wear headphones while monitoring. If you hear howling, turn off Monitor or lower output volume.
+          <br/>A/B toggles between your original voice and the Mommy Voice chain so you can compare directly.
+        </p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>How to test with a website</h2>
+      <p class="hint" style="margin-top:0;">
+        1. Keep Site Integration enabled in the extension popup.<br/>
+        2. Open Discord web or Google Meet in Chrome and grant microphone permission.<br/>
+        3. Your teammates should hear the Mommy Voice. Use this lab to tune first.<br/>
+        4. Desktop apps (Discord desktop, etc.) are <strong>not</strong> covered — a Chrome extension cannot replace the system mic there.
+      </p>
+    </div>
+  </div>
+
+  <script src="settings.js"></script>
+  <script src="audio-engine.js"></script>
+  <script src="test.js"></script>
+</body>
+</html>
